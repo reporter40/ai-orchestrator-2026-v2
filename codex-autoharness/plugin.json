@@ -1,0 +1,23 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "codex-autoharness",
+  "version": "0.1.0",
+  "description": "Evidence-led learning and reversible improvement of Codex skills.",
+  "author": {"name": "reporter40"},
+  "repository": "https://github.com/reporter40/ai-orchestrator-2026-v2",
+  "license": "MIT",
+  "skills": "./skills/",
+  "extensions": {
+    "com.openai": {
+      "hooks": "./hooks/hooks.json",
+      "interface": {
+        "displayName": "Codex AutoHarness",
+        "shortDescription": "Improve Codex skills with reviewed, tested, reversible changes",
+        "developerName": "Community",
+        "category": "Productivity",
+        "capabilities": ["Read", "Write"],
+        "defaultPrompt": ["Use Codex AutoHarness to review one skill improvement from a concrete work example."]
+      }
+    }
+  }
+}
