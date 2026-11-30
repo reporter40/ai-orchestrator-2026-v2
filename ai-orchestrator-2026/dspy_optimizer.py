@@ -11,9 +11,11 @@ dspy_optimizer.py — Оптимизация промптов (DSPy MIPROv2 + LL
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 import json
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Any, Optional
 
@@ -79,71 +81,22 @@ if _DSPY_AVAILABLE:
 
 def prompt_quality_metric(example, prediction, trace=None) -> float:
     """
-    Метрика качества оптимизированного промпта для MIPROv2.
-    Оценивает: длину, наличие ключевых признаков, улучшение.
+    Лексическая метрика соответствия проверенному целевому примеру.
+    Без эталонного ответа оценка закрытая: такой пример не обучает оптимизатор.
     """
-    score = 0.0
     prompt_text = getattr(prediction, "optimized_prompt", "")
+    target_text = getattr(example, "optimized_prompt", "")
+    candidate_tokens = Counter(re.findall(r"\w+", str(prompt_text).lower()))
+    target_tokens = Counter(re.findall(r"\w+", str(target_text).lower()))
+    if not candidate_tokens or not target_tokens:
+        return 0.0
 
-    if len(prompt_text) > 50:
-        score += 0.3
-
-    keywords = ["role", "task", "output", "format", "instruction", "step", "example"]
-    if any(kw in prompt_text.lower() for kw in keywords):
-        score += 0.4
-
-    prev_score = getattr(example, "previous_score", 0.85)
-    prev_draft = getattr(example, "previous_draft", "")
-    if prev_score < 0.85 and len(prompt_text) > len(prev_draft):
-        score += 0.3
-
-    return min(1.0, score)
-
-
-# =============================================================================
-# Cold start synthetic trainset
-# =============================================================================
-
-_COLD_START_EXAMPLES = [
-    {
-        "original_request": "Создай промпт для анализа тональности текста",
-        "previous_draft": "Анализируй текст",
-        "previous_score": 0.4,
-        "weakness_hint": "task_fulfillment",
-        "optimized_prompt": (
-            "You are a sentiment analysis expert. Analyze the following text and return a JSON with: "
-            "{sentiment: positive|negative|neutral, confidence: 0.0-1.0, "
-            "key_phrases: [list of phrases driving sentiment], "
-            "summary: one sentence explanation}. Text: {input_text}"
-        ),
-    },
-    {
-        "original_request": "Промпт для генерации SQL запросов",
-        "previous_draft": "Напиши SQL",
-        "previous_score": 0.35,
-        "weakness_hint": "rag_accuracy",
-        "optimized_prompt": (
-            "You are a senior SQL architect. Given the database schema: {schema} and "
-            "user request: {request}, generate a valid SQL query. "
-            "Rules: 1) Use only tables from the provided schema, "
-            "2) Add comments explaining complex JOINs, "
-            "3) Prefer CTEs over subqueries for readability. Return only the SQL code block."
-        ),
-    },
-    {
-        "original_request": "Создай музыкальный промпт через числа Фибоначчи",
-        "previous_draft": "Используй Фибоначчи в музыке",
-        "previous_score": 0.55,
-        "weakness_hint": "hallucination",
-        "optimized_prompt": (
-            "You are a music theory expert specializing in mathematical patterns. "
-            "Create a detailed composition guide using Fibonacci sequence (1,1,2,3,5,8,13,21). "
-            "Specify: chord intervals mapped to sequence values, rhythmic patterns following the sequence, "
-            "structural sections with Fibonacci-proportioned lengths. "
-            "Ground all suggestions in established music theory. Avoid speculative claims."
-        ),
-    },
-]
+    overlap = sum((candidate_tokens & target_tokens).values())
+    precision = overlap / sum(candidate_tokens.values())
+    recall = overlap / sum(target_tokens.values())
+    if precision + recall == 0:
+        return 0.0
+    return 2 * precision * recall / (precision + recall)
 
 
 # =============================================================================
@@ -220,7 +173,7 @@ class PromptOptimizer:
         """
         Собрать trainset для MIPROv2:
         1. Из ChromaDB (одобрённые промпты) через rag_manager
-        2. Если мало — добавить cold start synthetic примеры
+        2. Возвращает только реальные примеры; synthetic cold start не считается проверкой качества.
         """
         trainset_examples = []
 
@@ -248,25 +201,7 @@ class PromptOptimizer:
             except Exception as e:
                 logger.warning("⚠️  Не удалось получить trainset из ChromaDB: %s", e)
 
-        # Если мало — добавить cold start примеры
-        if len(trainset_examples) < 3:
-            for item in _COLD_START_EXAMPLES:
-                example = dspy.Example(
-                    original_request=item["original_request"],
-                    previous_draft=item["previous_draft"],
-                    previous_score=item["previous_score"],
-                    weakness_hint=item["weakness_hint"],
-                    optimized_prompt=item["optimized_prompt"],
-                ).with_inputs(
-                    "original_request",
-                    "previous_draft",
-                    "previous_score",
-                    "weakness_hint",
-                )
-                trainset_examples.append(example)
-
-            logger.info("🧊 [DSPy] cold start synthetic trainset — %d примеров", len(trainset_examples))
-
+        logger.info("📚 [DSPy] Найдено проверенных примеров: %d", len(trainset_examples))
         return trainset_examples
 
     async def _load_or_compile_program(self, trainset: list):
@@ -347,6 +282,11 @@ class PromptOptimizer:
         if self._dspy_configured and _DSPY_AVAILABLE:
             try:
                 trainset = await self._build_trainset(state)
+                if len(trainset) < 3:
+                    logger.info(
+                        "ℹ️ [DSPy] Нужно минимум 3 проверенных примера; используем LLM fallback."
+                    )
+                    raise ValueError("insufficient validated DSPy examples")
                 student = await self._load_or_compile_program(trainset)
                 
                 result = await asyncio.to_thread(
@@ -371,7 +311,8 @@ class PromptOptimizer:
         """
         V2: Комплексная оптимизация.
         1. Улучшает текст текущего промпта (как раньше).
-        2. Если score низкий (< 0.7) — анализирует причину и обновляет системную инструкцию агента.
+        2. Если score низкий (< 0.7) — формирует предложение новой инструкции.
+           Кандидат сохраняется для проверки человеком и не применяется автоматически.
         """
         current_draft = ""
         agent_id = ""
@@ -387,13 +328,14 @@ class PromptOptimizer:
         optimized_text = await self.optimize(state)
         state.optimized_prompt = optimized_text
 
-        # 2. Самосовершенствование: Обновление инструкции агента если он 'виноват' в низком скоре
+        # 2. Безопасный контур самоулучшения: только подготовка кандидата.
+        # Один низкий балл сам по себе не доказывает, что новая инструкция лучше.
         if score < 0.7 and agents and agent_id in agents:
             agent = agents[agent_id]
             analysis = self._analyze_failure(state, weakness_hint)
-            
-            logger.info("🧠 [Optimizer] Попытка улучшить инструкцию агента %s...", agent_id)
-            
+
+            logger.info("🧠 [Optimizer] Готовлю кандидата инструкции для %s...", agent_id)
+
             try:
                 new_instr = await self._generate_improved_instruction(
                     request=state.request,
@@ -402,9 +344,18 @@ class PromptOptimizer:
                     analysis=analysis
                 )
                 if new_instr:
-                    await agent.update_instruction(
-                        new_instr, 
-                        reason=f"Low score ({score:.2f}) on task fulfillment. Analysis: {analysis[:100]}..."
+                    candidates = state.memory_kv.setdefault("instruction_candidates", [])
+                    candidates.append({
+                        "agent_id": agent_id,
+                        "agent_role": agent.agent_role,
+                        "current_instruction": agent.system_instruction,
+                        "proposed_instruction": new_instr,
+                        "source_score": score,
+                        "failure_analysis": analysis,
+                        "status": "pending_review",
+                    })
+                    logger.info(
+                        "📝 Кандидат инструкции сохранён для проверки; активная инструкция не менялась."
                     )
             except Exception as e:
                 logger.warning("⚠️  Не удалось обновить инструкцию агента: %s", e)
@@ -430,8 +381,9 @@ class PromptOptimizer:
         
         analysis = f"Score: {state.current_score:.2f}. "
         if weakness == "task_fulfillment":
+            breakdown = getattr(eval_data, "task_fulfillment_breakdown", {})
             analysis += (f"Failed to fulfill user requirements. "
-                         f"Missing parts: {[k for k,v in eval_data.task_fulfillment_breakdown.items() if v < 0.7]}")
+                         f"Missing parts: {[k for k,v in breakdown.items() if v < 0.7]}")
         elif weakness == "rag_accuracy":
             analysis += "Failed to use provided context correctly or contradicted it."
         elif weakness == "hallucination":
