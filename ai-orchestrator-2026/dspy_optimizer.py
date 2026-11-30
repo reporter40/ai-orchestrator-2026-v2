@@ -11,9 +11,11 @@ dspy_optimizer.py — Оптимизация промптов (DSPy MIPROv2 + LL
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 import json
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Any, Optional
 
@@ -79,25 +81,22 @@ if _DSPY_AVAILABLE:
 
 def prompt_quality_metric(example, prediction, trace=None) -> float:
     """
-    Метрика качества оптимизированного промпта для MIPROv2.
-    Оценивает: длину, наличие ключевых признаков, улучшение.
+    Лексическая метрика соответствия проверенному целевому примеру.
+    Без эталонного ответа оценка закрытая: такой пример не обучает оптимизатор.
     """
-    score = 0.0
     prompt_text = getattr(prediction, "optimized_prompt", "")
+    target_text = getattr(example, "optimized_prompt", "")
+    candidate_tokens = Counter(re.findall(r"\w+", str(prompt_text).lower()))
+    target_tokens = Counter(re.findall(r"\w+", str(target_text).lower()))
+    if not candidate_tokens or not target_tokens:
+        return 0.0
 
-    if len(prompt_text) > 50:
-        score += 0.3
-
-    keywords = ["role", "task", "output", "format", "instruction", "step", "example"]
-    if any(kw in prompt_text.lower() for kw in keywords):
-        score += 0.4
-
-    prev_score = getattr(example, "previous_score", 0.85)
-    prev_draft = getattr(example, "previous_draft", "")
-    if prev_score < 0.85 and len(prompt_text) > len(prev_draft):
-        score += 0.3
-
-    return min(1.0, score)
+    overlap = sum((candidate_tokens & target_tokens).values())
+    precision = overlap / sum(candidate_tokens.values())
+    recall = overlap / sum(target_tokens.values())
+    if precision + recall == 0:
+        return 0.0
+    return 2 * precision * recall / (precision + recall)
 
 
 # =============================================================================
@@ -220,7 +219,7 @@ class PromptOptimizer:
         """
         Собрать trainset для MIPROv2:
         1. Из ChromaDB (одобрённые промпты) через rag_manager
-        2. Если мало — добавить cold start synthetic примеры
+        2. Возвращает только реальные примеры; synthetic cold start не считается проверкой качества.
         """
         trainset_examples = []
 
@@ -248,25 +247,7 @@ class PromptOptimizer:
             except Exception as e:
                 logger.warning("⚠️  Не удалось получить trainset из ChromaDB: %s", e)
 
-        # Если мало — добавить cold start примеры
-        if len(trainset_examples) < 3:
-            for item in _COLD_START_EXAMPLES:
-                example = dspy.Example(
-                    original_request=item["original_request"],
-                    previous_draft=item["previous_draft"],
-                    previous_score=item["previous_score"],
-                    weakness_hint=item["weakness_hint"],
-                    optimized_prompt=item["optimized_prompt"],
-                ).with_inputs(
-                    "original_request",
-                    "previous_draft",
-                    "previous_score",
-                    "weakness_hint",
-                )
-                trainset_examples.append(example)
-
-            logger.info("🧊 [DSPy] cold start synthetic trainset — %d примеров", len(trainset_examples))
-
+        logger.info("📚 [DSPy] Найдено проверенных примеров: %d", len(trainset_examples))
         return trainset_examples
 
     async def _load_or_compile_program(self, trainset: list):
@@ -347,6 +328,11 @@ class PromptOptimizer:
         if self._dspy_configured and _DSPY_AVAILABLE:
             try:
                 trainset = await self._build_trainset(state)
+                if len(trainset) < 3:
+                    logger.info(
+                        "ℹ️ [DSPy] Нужно минимум 3 проверенных примера; используем LLM fallback."
+                    )
+                    raise ValueError("insufficient validated DSPy examples")
                 student = await self._load_or_compile_program(trainset)
                 
                 result = await asyncio.to_thread(
