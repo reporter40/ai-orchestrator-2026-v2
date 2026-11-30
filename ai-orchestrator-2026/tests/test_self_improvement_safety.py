@@ -3,13 +3,14 @@
 import sys
 import types
 import unittest
+from types import SimpleNamespace
 
 # The tests exercise orchestration safety gates, not LiteLLM networking.
 llm_router_stub = types.ModuleType("llm_router")
 llm_router_stub.LiteLLMClient = object
 sys.modules.setdefault("llm_router", llm_router_stub)
 
-from dspy_optimizer import PromptOptimizer
+from dspy_optimizer import PromptOptimizer, prompt_quality_metric
 from orchestrator import OrchestratorGraph
 from state_types import ContextState, EvaluationResult
 
@@ -27,6 +28,16 @@ class FakeAgent:
 
 
 class SelfImprovementSafetyTests(unittest.IsolatedAsyncioTestCase):
+    def test_prompt_metric_rewards_reference_match_not_length_keywords(self):
+        example = SimpleNamespace(optimized_prompt="Use only verified sources")
+        good = SimpleNamespace(optimized_prompt="Use only verified sources")
+        long_but_unrelated = SimpleNamespace(
+            optimized_prompt="role task output format instruction step example " * 10
+        )
+
+        self.assertEqual(prompt_quality_metric(example, good), 1.0)
+        self.assertEqual(prompt_quality_metric(example, long_but_unrelated), 0.0)
+
     def test_failure_analysis_handles_missing_breakdown_field(self):
         optimizer = PromptOptimizer.__new__(PromptOptimizer)
         state = ContextState(
