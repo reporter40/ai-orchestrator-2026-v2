@@ -63,6 +63,7 @@ You can manage the **Agent Registry** directly from the "Agents" tab in the Web 
 - Low evaluator scores produce a **pending instruction candidate** in the session state; they do not change an agent's active instruction.
 - Instruction candidates require separate review and validation before application.
 - If the iteration limit is reached without approval, the run remains unapproved (`approval_status=rejected_after_max_iterations`).
+- DSPy optimization uses a reference-overlap metric and falls back to the LLM path until at least three validated examples are available; synthetic examples are not treated as evidence of quality.
 - Run the focused safety regression tests with `python -m unittest discover -s tests -v` from this directory.
 
 ---
