@@ -27,6 +27,17 @@ class FakeAgent:
 
 
 class SelfImprovementSafetyTests(unittest.IsolatedAsyncioTestCase):
+    def test_failure_analysis_handles_missing_breakdown_field(self):
+        optimizer = PromptOptimizer.__new__(PromptOptimizer)
+        state = ContextState(
+            current_score=0.3,
+            evaluation=EvaluationResult(task_fulfillment=0.3),
+        )
+
+        analysis = optimizer._analyze_failure(state, "task_fulfillment")
+
+        self.assertIn("Missing parts: []", analysis)
+
     async def test_exhausted_iterations_are_not_approved(self):
         async def router(state):
             return state
