@@ -100,52 +100,6 @@ def prompt_quality_metric(example, prediction, trace=None) -> float:
 
 
 # =============================================================================
-# Cold start synthetic trainset
-# =============================================================================
-
-_COLD_START_EXAMPLES = [
-    {
-        "original_request": "Создай промпт для анализа тональности текста",
-        "previous_draft": "Анализируй текст",
-        "previous_score": 0.4,
-        "weakness_hint": "task_fulfillment",
-        "optimized_prompt": (
-            "You are a sentiment analysis expert. Analyze the following text and return a JSON with: "
-            "{sentiment: positive|negative|neutral, confidence: 0.0-1.0, "
-            "key_phrases: [list of phrases driving sentiment], "
-            "summary: one sentence explanation}. Text: {input_text}"
-        ),
-    },
-    {
-        "original_request": "Промпт для генерации SQL запросов",
-        "previous_draft": "Напиши SQL",
-        "previous_score": 0.35,
-        "weakness_hint": "rag_accuracy",
-        "optimized_prompt": (
-            "You are a senior SQL architect. Given the database schema: {schema} and "
-            "user request: {request}, generate a valid SQL query. "
-            "Rules: 1) Use only tables from the provided schema, "
-            "2) Add comments explaining complex JOINs, "
-            "3) Prefer CTEs over subqueries for readability. Return only the SQL code block."
-        ),
-    },
-    {
-        "original_request": "Создай музыкальный промпт через числа Фибоначчи",
-        "previous_draft": "Используй Фибоначчи в музыке",
-        "previous_score": 0.55,
-        "weakness_hint": "hallucination",
-        "optimized_prompt": (
-            "You are a music theory expert specializing in mathematical patterns. "
-            "Create a detailed composition guide using Fibonacci sequence (1,1,2,3,5,8,13,21). "
-            "Specify: chord intervals mapped to sequence values, rhythmic patterns following the sequence, "
-            "structural sections with Fibonacci-proportioned lengths. "
-            "Ground all suggestions in established music theory. Avoid speculative claims."
-        ),
-    },
-]
-
-
-# =============================================================================
 # LLM fallback prompt
 # =============================================================================
 
