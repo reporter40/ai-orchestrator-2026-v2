@@ -58,5 +58,12 @@ You can manage the **Agent Registry** directly from the "Agents" tab in the Web 
 - List agents: `python main.py --list-agents`
 - Add agent: `python main.py --add-agent '{"name": "...", "role": "...", ...}'`
 
+## Self-improvement safety
+
+- Low evaluator scores produce a **pending instruction candidate** in the session state; they do not change an agent's active instruction.
+- Instruction candidates require separate review and validation before application.
+- If the iteration limit is reached without approval, the run remains unapproved (`approval_status=rejected_after_max_iterations`).
+- Run the focused safety regression tests with `python -m unittest discover -s tests -v` from this directory.
+
 ---
 *Created by Antigravity (Google Deepmind) for the AI Orchestrator 2026 Project.*
