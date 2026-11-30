@@ -127,9 +127,9 @@ class OrchestratorGraph:
                     f"(итерация {iteration + 1})"
                 )
 
-            # === Узел 5: Red Team (только если одобрено или это последняя итерация и мы "одобряем" лучший) ===
-            # Red Team запускается, если промпт одобрен Evaluator'ом, или если это последняя итерация
-            # и мы принудительно "одобряем" лучший результат для финальной проверки.
+            # === Узел 5: Red Team ===
+            # На последней итерации допускается стресс-тестирование неудачного
+            # кандидата, но результат Judge сам по себе не повышается до одобрения.
             if (state.approved or iteration == self.max_iterations - 1) and self.red_team_fn:
                 logger.info("🔴 [5/5] RED TEAM — Стресс-тестирование...")
                 state = await self.red_team_fn(state)
@@ -152,14 +152,15 @@ class OrchestratorGraph:
                 if state.approved: # Если state.approved все еще True после Red Team, значит он прошел.
                     break
         else:
-            # Исчерпали все итерации — берём лучший результат
+            # Исчерпали все итерации без одобрения — фиксируем отказ.
             logger.warning(
-                "⚠️  Достигнут лимит итераций (%d). "
-                "Используем лучший доступный результат (score=%.2f).",
+                "⚠️  Достигнут лимит итераций (%d), ни один кандидат не одобрен "
+                "(последний score=%.2f).",
                 self.max_iterations,
                 state.current_score,
             )
-            state.approved = True  # Принудительно одобряем лучший результат
+            state.approved = False
+            state.memory_kv["approval_status"] = "rejected_after_max_iterations"
 
         # === Финализация ===
         if state.prompt_chain:
