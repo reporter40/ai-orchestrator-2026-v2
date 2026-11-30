@@ -371,7 +371,8 @@ class PromptOptimizer:
         """
         V2: Комплексная оптимизация.
         1. Улучшает текст текущего промпта (как раньше).
-        2. Если score низкий (< 0.7) — анализирует причину и обновляет системную инструкцию агента.
+        2. Если score низкий (< 0.7) — формирует предложение новой инструкции.
+           Кандидат сохраняется для проверки человеком и не применяется автоматически.
         """
         current_draft = ""
         agent_id = ""
@@ -387,13 +388,14 @@ class PromptOptimizer:
         optimized_text = await self.optimize(state)
         state.optimized_prompt = optimized_text
 
-        # 2. Самосовершенствование: Обновление инструкции агента если он 'виноват' в низком скоре
+        # 2. Безопасный контур самоулучшения: только подготовка кандидата.
+        # Один низкий балл сам по себе не доказывает, что новая инструкция лучше.
         if score < 0.7 and agents and agent_id in agents:
             agent = agents[agent_id]
             analysis = self._analyze_failure(state, weakness_hint)
-            
-            logger.info("🧠 [Optimizer] Попытка улучшить инструкцию агента %s...", agent_id)
-            
+
+            logger.info("🧠 [Optimizer] Готовлю кандидата инструкции для %s...", agent_id)
+
             try:
                 new_instr = await self._generate_improved_instruction(
                     request=state.request,
@@ -402,9 +404,18 @@ class PromptOptimizer:
                     analysis=analysis
                 )
                 if new_instr:
-                    await agent.update_instruction(
-                        new_instr, 
-                        reason=f"Low score ({score:.2f}) on task fulfillment. Analysis: {analysis[:100]}..."
+                    candidates = state.memory_kv.setdefault("instruction_candidates", [])
+                    candidates.append({
+                        "agent_id": agent_id,
+                        "agent_role": agent.agent_role,
+                        "current_instruction": agent.system_instruction,
+                        "proposed_instruction": new_instr,
+                        "source_score": score,
+                        "failure_analysis": analysis,
+                        "status": "pending_review",
+                    })
+                    logger.info(
+                        "📝 Кандидат инструкции сохранён для проверки; активная инструкция не менялась."
                     )
             except Exception as e:
                 logger.warning("⚠️  Не удалось обновить инструкцию агента: %s", e)
