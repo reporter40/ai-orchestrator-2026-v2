@@ -441,8 +441,9 @@ class PromptOptimizer:
         
         analysis = f"Score: {state.current_score:.2f}. "
         if weakness == "task_fulfillment":
+            breakdown = getattr(eval_data, "task_fulfillment_breakdown", {})
             analysis += (f"Failed to fulfill user requirements. "
-                         f"Missing parts: {[k for k,v in eval_data.task_fulfillment_breakdown.items() if v < 0.7]}")
+                         f"Missing parts: {[k for k,v in breakdown.items() if v < 0.7]}")
         elif weakness == "rag_accuracy":
             analysis += "Failed to use provided context correctly or contradicted it."
         elif weakness == "hallucination":
