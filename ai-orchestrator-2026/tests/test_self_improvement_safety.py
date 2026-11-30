@@ -11,6 +11,7 @@ llm_router_stub.LiteLLMClient = object
 sys.modules.setdefault("llm_router", llm_router_stub)
 
 from dspy_optimizer import PromptOptimizer, prompt_quality_metric
+from instruction_eval import evaluate_instruction_candidate
 from orchestrator import OrchestratorGraph
 from state_types import ContextState, EvaluationResult
 
@@ -28,6 +29,51 @@ class FakeAgent:
 
 
 class SelfImprovementSafetyTests(unittest.IsolatedAsyncioTestCase):
+    def test_instruction_gate_requires_paired_improvement(self):
+        baseline = {
+            f"case-{i}": {
+                "task_fulfillment": 0.70,
+                "rag_accuracy": 0.70,
+                "hallucination_penalty": 0.0,
+                "approved": False,
+            }
+            for i in range(3)
+        }
+        candidate = {
+            f"case-{i}": {
+                "task_fulfillment": 0.78,
+                "rag_accuracy": 0.78,
+                "hallucination_penalty": 0.0,
+                "approved": True,
+            }
+            for i in range(3)
+        }
+
+        result = evaluate_instruction_candidate(baseline, candidate)
+
+        self.assertTrue(result.accepted)
+        self.assertAlmostEqual(result.mean_score_delta, 0.08)
+
+    def test_instruction_gate_rejects_regression_and_missing_pairs(self):
+        baseline = {
+            f"case-{i}": {
+                "task_fulfillment": 0.80,
+                "rag_accuracy": 0.80,
+                "hallucination_penalty": 0.0,
+                "approved": True,
+            }
+            for i in range(3)
+        }
+        regressed = {key: dict(value) for key, value in baseline.items()}
+        regressed["case-2"].update(task_fulfillment=0.60, rag_accuracy=0.60)
+
+        result = evaluate_instruction_candidate(baseline, regressed)
+        incomplete = evaluate_instruction_candidate(baseline, {"case-0": baseline["case-0"]})
+
+        self.assertFalse(result.accepted)
+        self.assertIn("regresses", result.reason)
+        self.assertFalse(incomplete.accepted)
+
     def test_prompt_metric_rewards_reference_match_not_length_keywords(self):
         example = SimpleNamespace(optimized_prompt="Use only verified sources")
         good = SimpleNamespace(optimized_prompt="Use only verified sources")
